@@ -73,7 +73,7 @@ spoke.post("/", async (req, res) => {
       at: "ServerlessSpoke",
       message: "Process exited with error 🚨",
       childProcessIdentifier: _getChildProcessIdentifier(req),
-      jsonBody: req.body,
+      environmentVariableNames: Object.keys(req.body?.environmentVariables || {}),
       error: execResponse instanceof Error ? execResponse.message : execResponse,
     });
     await delay(waitForLoggerDelay); // Wait a few seconds to be sure the the winston logs are processed upstream.
