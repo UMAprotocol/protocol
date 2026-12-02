@@ -31,7 +31,8 @@ spoke.post("/", async (req, res) => {
       at: "ServerlessSpoke",
       message: "Executing serverless spoke call",
       childProcessIdentifier: _getChildProcessIdentifier(req),
-      reqBody: req.body,
+      // The request contains environment credentials. Log identity, not the payload.
+      environmentVariableNames: Object.keys(req.body?.environmentVariables || {}),
     });
     if (!req.body.serverlessCommand) {
       throw new Error("Missing serverlessCommand in json body! At least this param is needed to run the spoke");
@@ -72,7 +73,7 @@ spoke.post("/", async (req, res) => {
       at: "ServerlessSpoke",
       message: "Process exited with error 🚨",
       childProcessIdentifier: _getChildProcessIdentifier(req),
-      jsonBody: req.body,
+      environmentVariableNames: Object.keys(req.body?.environmentVariables || {}),
       error: execResponse instanceof Error ? execResponse.message : execResponse,
     });
     await delay(waitForLoggerDelay); // Wait a few seconds to be sure the the winston logs are processed upstream.
@@ -118,7 +119,7 @@ async function Poll(_customLogger, port = 8080) {
   // Use custom logger if passed in. Otherwise, create a local logger.
   const logger = customLogger || createNewLogger();
   return spoke.listen(port, () => {
-    logger.debug({ at: "ServerlessSpoke", message: "serverless spoke initialized", port, env: process.env });
+    logger.debug({ at: "ServerlessSpoke", message: "serverless spoke initialized", port });
   });
 }
 // If called directly by node, start the Poll process. If imported as a module then do nothing.
