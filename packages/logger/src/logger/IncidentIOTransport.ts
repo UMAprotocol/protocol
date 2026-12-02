@@ -4,11 +4,20 @@ import { createHash, randomUUID } from "crypto";
 import * as ss from "superstruct";
 import { TransportError } from "./TransportError";
 import { delay } from "../helpers/delay";
+import { CounterStore, FirestoreCounterStore, evaluateSuppression } from "./IncidentSuppression";
 import { removeAnchorTextFromLinks } from "./Formatters";
 
 const Destination = ss.object({
   url: ss.pattern(ss.string(), /^https:\/\/api\.incident\.io\/v2\/alert_events\/http\/[A-Za-z0-9_-]+$/),
   token: ss.size(ss.string(), 1, Infinity),
+  suppression: ss.optional(
+    ss.object({
+      projectId: ss.pattern(ss.string(), /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/),
+      databaseId: ss.pattern(ss.string(), /^[a-z][a-z0-9-]{2,61}[a-z0-9]$/),
+      service: ss.enums(["acx", "uma"]),
+      policyVersion: ss.literal(1),
+    })
+  ),
   urgency: ss.optional(ss.enums(["high", "low", "severity_based"])),
   supportHours: ss.optional(
     ss.object({
@@ -72,7 +81,11 @@ export class IncidentIOTransport extends Transport {
     // Mark this transport for waitForLogger's mandatory drain window and support direct draining in tests/callers.
     while (!this.isFlushed) await delay(0.05);
   }
-  constructor(options: ConstructorParameters<typeof Transport>[0], private readonly config: Config) {
+  constructor(
+    options: ConstructorParameters<typeof Transport>[0],
+    private readonly config: Config,
+    private readonly counterStore: CounterStore = new FirestoreCounterStore()
+  ) {
     super(options);
   }
 
@@ -88,6 +101,12 @@ export class IncidentIOTransport extends Transport {
     callback();
     try {
       const title = `${info.level}: ${info.at} ⭢ ${info.message}`;
+      const occurrenceId = randomUUID();
+      const suppression = destination.suppression
+        ? await evaluateSuppression(destination.suppression, info, title, occurrenceId, this.counterStore)
+        : undefined;
+      if (suppression) this.emit("suppression", { service: destination.suppression!.service, ...suppression });
+      if (suppression?.action === "suppress") return;
       const normalizedInfo = {
         ...info,
         ...(typeof info.mrkdwn === "string" ? { mrkdwn: removeAnchorTextFromLinks(info.mrkdwn) } : {}),
@@ -95,7 +114,7 @@ export class IncidentIOTransport extends Transport {
       // Match the existing trigger-only logger semantics: each log occurrence
       // is separate unless its producer supplies a stable key. Retries of this
       // send always reuse the same key. Never infer recovery from quiet logs.
-      const rawKey = typeof info.incidentDeduplicationKey === "string" ? info.incidentDeduplicationKey : randomUUID();
+      const rawKey = typeof info.incidentDeduplicationKey === "string" ? info.incidentDeduplicationKey : occurrenceId;
       const deduplicationKey = createHash("sha256")
         .update(JSON.stringify([info["bot-identifier"] ?? "", info.notificationPath ?? "", rawKey]))
         .digest("hex");
@@ -107,6 +126,9 @@ export class IncidentIOTransport extends Transport {
         metadata: {
           ...normalizedInfo,
           paging_urgency: pagingUrgency(destination, info.level),
+          ...(suppression
+            ? { paging_suppression: { policyVersion: 1, service: destination.suppression!.service, ...suppression } }
+            : {}),
         },
       };
       await this.deliver(destination, payload);
