@@ -218,3 +218,103 @@ describe("incident.io support-hours parity", function () {
     }
   });
 });
+
+describe("IncidentIOTransport suppression integration", () => {
+  const suppression = {
+    projectId: "offline-fixture",
+    databaseId: "logger-suppression",
+    service: "acx",
+    policyVersion: 1,
+  };
+  afterEach(() => sinon.restore());
+  it("withholds a suppressed event and leaves its PD data unchanged", async () => {
+    const post = sinon.stub(axios, "post");
+    const event = { ...info, error: "TypeError: fetch failed" },
+      before = { ...event };
+    const store = { record: sinon.stub().resolves({ action: "suppress", rule: "1", count: 1 }) };
+    const transport = new IncidentIOTransport(
+      {},
+      createConfig({ destination: { ...destination, suppression } }),
+      store
+    );
+    assert.isUndefined(await send(transport, event));
+    assert.isFalse(post.called);
+    assert.deepEqual(event, before);
+    assert.isTrue(transport.isFlushed);
+  });
+  it("counts once per occurrence, independently of repeated incident keys and HTTP retries", async () => {
+    const post = sinon.stub(axios, "post");
+    post.onFirstCall().rejects(new Error("network error"));
+    post.callsFake(accept);
+    const store = { record: sinon.stub().resolves({ action: "pass", rule: "1", count: 2 }) };
+    const transport = new IncidentIOTransport(
+      {},
+      createConfig({ destination: { ...destination, suppression } }),
+      store
+    );
+    const event = { ...info, error: "TypeError: fetch failed", incidentDeduplicationKey: "shared-incident" };
+    assert.isUndefined(await send(transport, event));
+    assert.isUndefined(await send(transport, event));
+    assert.equal(post.callCount, 3);
+    assert.equal(store.record.callCount, 2);
+    assert.notEqual(store.record.firstCall.args[2], store.record.secondCall.args[2]);
+    assert.equal(post.firstCall.args[1].deduplication_key, post.thirdCall.args[1].deduplication_key);
+    assert.deepEqual(post.thirdCall.args[1].metadata.paging_suppression, {
+      policyVersion: 1,
+      service: "acx",
+      action: "pass",
+      rule: "1",
+      count: 2,
+    });
+  });
+  it("does not apply ACX suppression to an explicitly mapped destination without that policy", async () => {
+    const post = sinon.stub(axios, "post").callsFake(accept);
+    const store = { record: sinon.stub() };
+    const transport = new IncidentIOTransport(
+      {},
+      createConfig({ destination: { ...destination, suppression }, customServices: { other: destination } }),
+      store
+    );
+    await send(transport, { ...info, error: "TypeError: fetch failed", notificationPath: "other" });
+    assert.isFalse(store.record.called);
+    assert.equal(post.callCount, 1);
+  });
+  for (const enabled of [false, true]) {
+    it(`reserves the suppression marker when suppression is ${enabled ? "enabled" : "disabled"}`, async () => {
+      const post = sinon.stub(axios, "post").callsFake(accept);
+      const forged = { policyVersion: 1, service: "uma", action: "pass", rule: "forged" };
+      const event = { ...info, paging_suppression: forged };
+      const transport = new IncidentIOTransport(
+        {},
+        createConfig({ destination: { ...destination, ...(enabled ? { suppression } : {}) } })
+      );
+      await send(transport, event);
+      const marker = post.firstCall.args[1].metadata.paging_suppression;
+      if (enabled) {
+        assert.equal(marker.service, "acx");
+        assert.notEqual(marker.rule, "forged");
+      } else assert.isUndefined(marker);
+      assert.strictEqual(event.paging_suppression, forged);
+    });
+  }
+  it("reports suppression failure without sending an unsuppressed page", async () => {
+    const post = sinon.stub(axios, "post");
+    const store = { record: sinon.stub().rejects(new Error("suppression unavailable")) };
+    const transport = new IncidentIOTransport(
+      {},
+      createConfig({ destination: { ...destination, suppression } }),
+      store
+    );
+    const error = await send(transport, { ...info, error: "ECONNRESET" });
+    assert.include(error.originalError.message, "suppression unavailable");
+    assert.isFalse(post.called);
+    assert.isTrue(transport.isFlushed);
+  });
+  it("rejects unknown policy/service configuration", () => {
+    for (const change of [{ service: "otb" }, { policyVersion: 2 }, { projectId: "" }, { databaseId: "" }]) {
+      assert.throws(() =>
+        createConfig({ destination: { ...destination, suppression: { ...suppression, ...change } } })
+      );
+    }
+  });
+});
