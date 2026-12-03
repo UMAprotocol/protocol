@@ -141,6 +141,17 @@ exposes only the service, rule, decision and capped count; passed alerts carry
 these in `metadata.paging_suppression` for receiver validation. Suppression
 failure is reported through the existing transport-error logger.
 
+With UMA suppression enabled on the default destination, actual Slack transport
+failures also enter UMA rule 9 (page above one failure per hour). The logger
+forwards only a fixed failure summary and bot/run identifiers directly to that
+incident.io transport, never back to Slack. The original failed payload and
+exception are omitted. Rule IDs remain unchanged. The existing PagerDuty-only
+transport-error logger remains configured during overlap, including reporting
+incident.io delivery failures; those failures are never sent back to incident.io.
+This forwarding is disabled for ACX and destinations without UMA suppression.
+Incoming `paging_suppression` fields are discarded, including when suppression is
+disabled; only the transport can write an evaluated marker.
+
 UMA's native GCP `all-calls-correctly` monitor is deliberately rejected on this
 logger route: its separate native source owns the cancellable ten-minute delay.
 This policy does not reproduce PagerDuty's learned grouping or learned transient

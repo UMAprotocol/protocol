@@ -3,7 +3,7 @@ export class TransportError extends Error {
   public readonly originalError: unknown;
   public readonly originalInfo: unknown;
 
-  constructor(transportName: string, originalError: unknown, originalInfo: unknown) {
+  constructor(public readonly transportName: string, originalError: unknown, originalInfo: unknown) {
     super(`Error occurred while logging to ${transportName} transport`);
 
     if (originalError instanceof Error) {

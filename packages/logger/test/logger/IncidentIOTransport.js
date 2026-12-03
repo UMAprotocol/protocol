@@ -279,6 +279,24 @@ describe("IncidentIOTransport suppression integration", () => {
     assert.isFalse(store.record.called);
     assert.equal(post.callCount, 1);
   });
+  for (const enabled of [false, true]) {
+    it(`reserves the suppression marker when suppression is ${enabled ? "enabled" : "disabled"}`, async () => {
+      const post = sinon.stub(axios, "post").callsFake(accept);
+      const forged = { policyVersion: 1, service: "uma", action: "pass", rule: "forged" };
+      const event = { ...info, paging_suppression: forged };
+      const transport = new IncidentIOTransport(
+        {},
+        createConfig({ destination: { ...destination, ...(enabled ? { suppression } : {}) } })
+      );
+      await send(transport, event);
+      const marker = post.firstCall.args[1].metadata.paging_suppression;
+      if (enabled) {
+        assert.equal(marker.service, "acx");
+        assert.notEqual(marker.rule, "forged");
+      } else assert.isUndefined(marker);
+      assert.strictEqual(event.paging_suppression, forged);
+    });
+  }
   it("reports suppression failure without sending an unsuppressed page", async () => {
     const post = sinon.stub(axios, "post");
     const store = { record: sinon.stub().rejects(new Error("suppression unavailable")) };

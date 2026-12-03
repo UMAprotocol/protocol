@@ -30,6 +30,7 @@
 import winston from "winston";
 import { PagerDutyTransport } from "./PagerDutyTransport";
 import { PagerDutyV2Transport } from "./PagerDutyV2Transport";
+import { IncidentIOTransport } from "./IncidentIOTransport";
 import { TransportError } from "./TransportError";
 import { createTransports } from "./Transports";
 import { botIdentifyFormatter, errorStackTracerFormatter, bigNumberFormatter } from "./Formatters";
@@ -195,6 +196,11 @@ export function createNewLogger(
         originalError: error.originalError,
         originalInfo: error.originalInfo,
       });
+      // Forward only the audited Slack-failure signal. Do not send it back to Slack, or route
+      // incident.io delivery failures through incident.io itself. The PD error logger stays intact.
+      for (const transport of logger.transports) {
+        if (transport instanceof IncidentIOTransport) transport.logSlackFailure(error, botIdentifier, runIdentifier);
+      }
     } else {
       // If the error is not a TransportError, we can only log the error itself.
       logger.transportErrorLogger.error({

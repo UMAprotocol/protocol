@@ -89,6 +89,24 @@ export class IncidentIOTransport extends Transport {
     super(options);
   }
 
+  logSlackFailure(error: TransportError, botIdentifier: string, runIdentifier: string): void {
+    // UMA rule 9 covers this signal; ACX and destinations without the policy retain their existing behavior.
+    if (error.transportName !== "Slack" || this.config.destination.suppression?.service !== "uma") return;
+    // Use this transport directly so Slack cannot recursively receive its own failure. log() tracks pending
+    // delivery for waitForLogger and reports errors through the existing logger's PD-only error path.
+    // Never forward the failed payload, original exception or webhook credentials.
+    void this.log(
+      {
+        level: "error",
+        at: "TransportErrorHandler",
+        message: "Error occurred while logging to Slack transport",
+        "bot-identifier": botIdentifier,
+        "run-identifier": runIdentifier,
+      },
+      () => undefined
+    );
+  }
+
   async log(info: any, callback: (error?: unknown) => void): Promise<void> {
     const destination = this.config.customServices?.[info.notificationPath] ?? this.config.destination;
     if (!shouldDeliver(destination, info.level)) {
@@ -111,6 +129,8 @@ export class IncidentIOTransport extends Transport {
         ...info,
         ...(typeof info.mrkdwn === "string" ? { mrkdwn: removeAnchorTextFromLinks(info.mrkdwn) } : {}),
       };
+      // Reserved receiver contract: only this transport's evaluated decision can supply the marker.
+      delete normalizedInfo.paging_suppression;
       // Match the existing trigger-only logger semantics: each log occurrence
       // is separate unless its producer supplies a stable key. Retries of this
       // send always reuse the same key. Never infer recovery from quiet logs.
