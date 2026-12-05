@@ -54,6 +54,7 @@ export const SLACK_MAX_CHAR_LIMIT = 3000;
 export const SLACK_MAX_POST_RETRIES = 2;
 export const SLACK_MAX_RETRY_DELAY_SECONDS = 60;
 
+const SLACK_REDACTED_SIDE_LENGTH = 1400;
 const SLACK_DEFAULT_RETRY_DELAY_SECONDS = 1;
 const SLACK_POST_INTERVAL_MS = 1000;
 const SLACK_RETRY_JITTER_MS = 250;
@@ -361,16 +362,12 @@ function processMessageBlocks(blocks: Block[]): Block[][] {
   const splitBlocks = [];
   for (const block of blocks) {
     // If any of the smaller blocks is still larger than 3000 chars then we must redact part of the message.
-    for (let smallerBlock of splitByNewLine(block)) {
-      if (JSON.stringify(smallerBlock).length > SLACK_MAX_CHAR_LIMIT) {
-        const stringifiedBlock = JSON.stringify(smallerBlock);
-        const redactedBlock =
-          stringifiedBlock.substr(0, 1400) +
-          "-MESSAGE REDACTED DUE TO LENGTH-" +
-          stringifiedBlock.substr(stringifiedBlock.length - 1400, stringifiedBlock.length);
-        smallerBlock = JSON.parse(redactedBlock);
-      }
-      splitBlocks.push(smallerBlock);
+    for (const smallerBlock of splitByNewLine(block)) {
+      splitBlocks.push(
+        smallerBlock.type === "section" && JSON.stringify(smallerBlock).length > SLACK_MAX_CHAR_LIMIT
+          ? redactSectionBlock(smallerBlock)
+          : smallerBlock
+      );
     }
   }
 
@@ -415,6 +412,24 @@ export function splitByNewLine(block: Block): Block[] {
     }
   }
   return smallerBlocks;
+}
+
+// Cut the text rather than its JSON encoding: a cut inside an escape sequence (e.g. `\\` or `\"`) cannot be parsed.
+function redactSectionBlock(block: SectionBlock): SectionBlock {
+  const chars = Array.from(block.text.text);
+  const keptCount = (orderedChars: string[]): number => {
+    let encodedLength = 0;
+    let count = 0;
+    for (const char of orderedChars) {
+      encodedLength += JSON.stringify(char).length - 2;
+      if (encodedLength > SLACK_REDACTED_SIDE_LENGTH) break;
+      count++;
+    }
+    return count;
+  };
+  const head = chars.slice(0, keptCount(chars)).join("");
+  const tail = chars.slice(chars.length - keptCount([...chars].reverse())).join("");
+  return createSectionBlock(head + "-MESSAGE REDACTED DUE TO LENGTH-" + tail);
 }
 
 function createSectionBlock(text: string): SectionBlock {
