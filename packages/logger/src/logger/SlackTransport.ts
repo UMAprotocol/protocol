@@ -54,6 +54,8 @@ export const SLACK_MAX_CHAR_LIMIT = 3000;
 export const SLACK_MAX_POST_RETRIES = 2;
 export const SLACK_MAX_RETRY_DELAY_SECONDS = 60;
 
+const SLACK_REDACTION_MARKER = "-MESSAGE REDACTED DUE TO LENGTH-";
+const SLACK_REDACTION_KEEP_CHARS = 1400;
 const SLACK_DEFAULT_RETRY_DELAY_SECONDS = 1;
 const SLACK_POST_INTERVAL_MS = 1000;
 const SLACK_RETRY_JITTER_MS = 250;
@@ -362,13 +364,8 @@ function processMessageBlocks(blocks: Block[]): Block[][] {
   for (const block of blocks) {
     // If any of the smaller blocks is still larger than 3000 chars then we must redact part of the message.
     for (let smallerBlock of splitByNewLine(block)) {
-      if (JSON.stringify(smallerBlock).length > SLACK_MAX_CHAR_LIMIT) {
-        const stringifiedBlock = JSON.stringify(smallerBlock);
-        const redactedBlock =
-          stringifiedBlock.substr(0, 1400) +
-          "-MESSAGE REDACTED DUE TO LENGTH-" +
-          stringifiedBlock.substr(stringifiedBlock.length - 1400, stringifiedBlock.length);
-        smallerBlock = JSON.parse(redactedBlock);
+      if (smallerBlock.type === "section" && JSON.stringify(smallerBlock).length > SLACK_MAX_CHAR_LIMIT) {
+        smallerBlock = redactSectionBlock(smallerBlock);
       }
       splitBlocks.push(smallerBlock);
     }
@@ -387,6 +384,19 @@ function processMessageBlocks(blocks: Block[]): Block[][] {
   }
 
   return processedBlocks;
+}
+
+// Truncate the text rather than its serialized JSON: cutting JSON can split an escape sequence (e.g. leave a lone
+// backslash before the marker), making it unparseable. Shrink until the escaped block fits, as escaping adds length.
+export function redactSectionBlock(block: SectionBlock): SectionBlock {
+  const chars = Array.from(block.text.text);
+  for (let keep = Math.min(SLACK_REDACTION_KEEP_CHARS, Math.floor(chars.length / 2)); keep > 0; keep -= 100) {
+    const redacted = createSectionBlock(
+      chars.slice(0, keep).join("") + SLACK_REDACTION_MARKER + chars.slice(chars.length - keep).join("")
+    );
+    if (JSON.stringify(redacted).length <= SLACK_MAX_CHAR_LIMIT) return redacted;
+  }
+  return createSectionBlock(SLACK_REDACTION_MARKER);
 }
 
 export function splitByNewLine(block: Block): Block[] {
