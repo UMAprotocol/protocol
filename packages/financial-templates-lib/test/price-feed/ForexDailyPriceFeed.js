@@ -144,6 +144,22 @@ describe("ForexDailyPriceFeed.js", function () {
     );
   });
 
+  it("Weekend historical price", async function () {
+    // The ECB does not publish on weekends: 2021-03-12 is a Friday and 2021-03-15 is a Monday.
+    networker.getJsonReturns = [{ rates: { "2021-03-15": { USD: 1.193 }, "2021-03-12": { USD: 1.191 } } }];
+
+    await forexPriceFeed.update();
+
+    const toUnix = (dateTime) => moment.tz(dateTime, "YYYY-MM-DD HH:mm", "Europe/Berlin").unix();
+    const getPrice = async (dateTime) => (await forexPriceFeed.getHistoricalPrice(toUnix(dateTime))).toString();
+
+    // Friday's rate applies until Monday's is published at 16:00.
+    assert.equal(await getPrice("2021-03-13 12:00"), convertPriceFeedDecimals("1.191"));
+    assert.equal(await getPrice("2021-03-14 12:00"), convertPriceFeedDecimals("1.191"));
+    assert.equal(await getPrice("2021-03-15 15:59"), convertPriceFeedDecimals("1.191"));
+    assert.equal(await getPrice("2021-03-15 16:00"), convertPriceFeedDecimals("1.193"));
+  });
+
   it("Basic current price", async function () {
     // Inject data.
     networker.getJsonReturns = [...validResponses];
