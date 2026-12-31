@@ -17,8 +17,11 @@ function isSymbol(symbol: string): symbol is Symbols {
   return ((VALID_SYMBOLS as unknown) as string[]).includes(symbol);
 }
 
-// An implementation of PriceFeedInterface that uses https://exchangerate.host/#/docs to
-// daily forex prices published by the ECB
+// Longest run of days without an ECB rate is 4 (Easter), so this always reaches the previous published rate.
+const MAX_DAYS_WITHOUT_RATE = 7;
+
+// An implementation of PriceFeedInterface that uses https://allratestoday.com/api/compat/exchangerate-host to
+// fetch daily forex prices published by the ECB. The ECB does not publish on weekends and TARGET holidays.
 export class ForexDailyPriceFeed extends PriceFeedInterface {
   private readonly base: Symbols;
   private readonly symbol: Symbols;
@@ -122,7 +125,7 @@ export class ForexDailyPriceFeed extends PriceFeedInterface {
           )}`
         );
         console.log(
-          `- ⚠️  If you want to manually verify the specific exchange prices, you can make a GET request to: \n- https://api.exchangerate.host/timeseries?base=${this.base}&symbols=${this.symbol}`
+          `- ⚠️  If you want to manually verify the specific exchange prices, you can make a GET request to: \n- https://allratestoday.com/api/compat/exchangerate-host/timeseries?base=${this.base}&symbols=${this.symbol}`
         );
         console.groupEnd();
       }
@@ -134,7 +137,7 @@ export class ForexDailyPriceFeed extends PriceFeedInterface {
       console.group(`\n(${this.symbol}${this.base}) Historical Daily Price @ ${match.closeTime}`);
       console.log(`- ✅ Close Price:${this.web3.utils.fromWei(returnPrice.toString())}`);
       console.log(
-        `- ⚠️  If you want to manually verify the specific exchange prices, you can make a GET request to: \n- https://api.exchangerate.host/timeseries?base=${this.base}&symbols=${this.symbol}`
+        `- ⚠️  If you want to manually verify the specific exchange prices, you can make a GET request to: \n- https://allratestoday.com/api/compat/exchangerate-host/timeseries?base=${this.base}&symbols=${this.symbol}`
       );
       console.groupEnd();
     }
@@ -182,15 +185,14 @@ export class ForexDailyPriceFeed extends PriceFeedInterface {
     });
 
     // Find the closest day that completed before the beginning of the lookback window, and use
-    // it as the start date.
-    const startLookbackWindow = currentTime - this.lookback;
+    // it as the start date. The extra days make sure that there is a rate if the window begins on a weekend or holiday.
+    const startLookbackWindow = currentTime - this.lookback - MAX_DAYS_WITHOUT_RATE * 24 * 60 * 60;
     const startDateString = this._secondToDateTime(startLookbackWindow);
     const endDateString = this._secondToDateTime(currentTime);
 
     // 1. Construct URL.
-    // See https://exchangerate.host/#/docs for how this url is constructed.
     const url = [
-      "https://api.exchangerate.host/timeseries?",
+      "https://allratestoday.com/api/compat/exchangerate-host/timeseries?",
       `start_date=${startDateString}&end_date=${endDateString}`,
       `&base=${this.base}&symbols=${this.symbol}`,
     ].join("");
@@ -231,6 +233,11 @@ export class ForexDailyPriceFeed extends PriceFeedInterface {
       .sort((a, b) => {
         // Sorts the data such that the oldest elements come first.
         return a.openTime - b.openTime;
+      })
+      .map((period, index, periods) => {
+        // A rate applies until the next one is published, so Friday's rate also covers the weekend.
+        const nextPeriod = periods[index + 1];
+        return nextPeriod ? { ...period, closeTime: nextPeriod.openTime - 1 } : period;
       });
 
     // 5. Store results.
